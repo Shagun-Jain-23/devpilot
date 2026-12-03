@@ -1,0 +1,27 @@
+.repo-card {
+  background-color: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 16px 20px;
+  width: 180px;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+  display: block;
+  text-decoration: none;
+  color: inherit;
+  margin-top:15px;
+}
+
+.repo-card:hover {
+  border-color: #58a6ff;
+}
+
+.repo-name {
+  font-size: 15px;
+  margin-bottom: 8px;
+}
+
+.repo-stars {
+  font-size: 13px;
+  color: #8b949e;
+}

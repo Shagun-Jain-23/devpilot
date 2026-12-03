@@ -1,0 +1,19 @@
+.dashboard-layout {
+  display: flex;
+  min-height: 100vh;
+  background-color: #0d1117;
+  color: white;
+}
+
+.dashboard-main {
+  flex: 1;
+  padding: 32px;
+}
+.stats-row {
+  display: flex;
+  gap: 16px;
+  margin-top: 24px;
+}
+.section-title{
+    font:20px;
+}

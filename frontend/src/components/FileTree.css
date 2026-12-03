@@ -1,0 +1,112 @@
+.file-tree {
+  margin-top: 8px;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  background: #161b22;
+  padding: 8px 0;
+}
+
+.file-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-right: 12px;
+  color: #c9d1d9;
+  background: transparent;
+  border: none;
+  text-align: left;
+  font: inherit;
+}
+
+.file-tree-row.folder {
+  cursor: pointer;
+  color: #79c0ff;
+}
+
+.file-tree-row.folder:hover,
+.file-tree-row.file:hover,
+.file-tree-row.file.selected {
+  background: #1f2630;
+}
+
+.file-tree-row.file {
+  cursor: pointer;
+}
+
+.file-tree-row.file:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.file-tree-row:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: -2px;
+}
+
+.file-tree-icon {
+  width: 14px;
+  flex: 0 0 14px;
+}
+
+.file-tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-tree-meta {
+  margin-left: auto;
+  color: #8b949e;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.file-tree-message,
+.file-tree-error,
+.file-tree-warning {
+  margin: 12px 0;
+}
+
+.file-tree-message {
+  color: #8b949e;
+}
+
+.file-tree-error {
+  color: #f85149;
+}
+
+.file-tree-warning {
+  margin: 8px 12px;
+  color: #d29922;
+}
+
+.file-tree-section {
+  margin-top: 28px;
+}
+
+.repository-file-browser {
+  display: grid;
+  grid-template-columns: minmax(240px, 30%) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+  margin-top: 8px;
+}
+
+.repository-file-browser .file-tree {
+  max-height: 72vh;
+  margin-top: 0;
+  overflow: auto;
+}
+
+@media (max-width: 840px) {
+  .repository-file-browser {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .repository-file-browser .file-tree {
+    max-height: 36vh;
+  }
+}
