@@ -1,5 +1,7 @@
 const axios = require("axios");
 const User = require("../models/User");
+const loadRepoFiles = require("../services/loadRepoFiles");
+const splitDocuments = require("../services/splitDocuments");
 
 async function getUserRepos(req, res) {
   try {
@@ -17,13 +19,49 @@ async function getUserRepos(req, res) {
       },
     });
 
-    const repos = githubResponse.data.map((repo) => ({
-      owner: repo.owner.login,
-      name: repo.name,
-      stars: repo.stargazers_count,
-      language: repo.language,
-      forks: repo.forks_count,
-    }));
+    const repos = await Promise.all(
+      githubResponse.data.map(async (repo) => {
+        let openPullRequestsCount = null;
+
+        try {
+          const pullResponse = await axios.get(
+            `https://api.github.com/repos/${encodeURIComponent(repo.owner.login)}/${encodeURIComponent(repo.name)}/pulls`,
+            {
+              headers: {
+                Authorization: `Bearer ${user.accessToken}`,
+                Accept: "application/vnd.github+json",
+              },
+              params: { state: "open", per_page: 1 },
+              timeout: 10000,
+            }
+          );
+          const lastPage = pullResponse.headers.link?.match(
+            /[?&]page=(\d+)[^>]*>\s*;\s*rel="last"/
+          );
+          openPullRequestsCount = lastPage
+            ? Number(lastPage[1])
+            : pullResponse.data.length;
+        } catch (err) {
+          console.error(
+            `Failed to count open pull requests for ${repo.full_name}:`,
+            err.response?.status || err.message
+          );
+        }
+
+        return {
+          owner: repo.owner.login,
+          name: repo.name,
+          stars: repo.stargazers_count,
+          language: repo.language,
+          forks: repo.forks_count,
+          openPullRequestsCount,
+          openIssuesCount:
+            openPullRequestsCount === null
+              ? null
+              : Math.max(repo.open_issues_count - openPullRequestsCount, 0),
+        };
+      })
+    );
 
     res.json(repos);
   } catch (err) {
@@ -132,6 +170,60 @@ async function getRepoDetails(req, res) {
 
     console.error(err.message);
     res.status(500).json({ error: "Failed to fetch repository" });
+  }
+  
+}
+
+async function loadRepo(req, res) {
+  const { owner, repo } = req.params;
+
+  if (!isValidRepoParam(owner) || !isValidRepoParam(repo)) {
+    return res.status(400).json({ error: "Invalid repository name" });
+  }
+
+  try {
+    const user = await User.findById(req.userId);
+
+    if (!user) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
+    if (!user.accessToken) {
+      return res.status(401).json({ error: "GitHub account is not connected" });
+    }
+
+    const repoInfo = await axios.get(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${user.accessToken}`,
+          Accept: "application/vnd.github+json",
+        },
+        timeout: 15000,
+      }
+    );
+    const branch = repoInfo.data.default_branch;
+
+    const documents = await loadRepoFiles({
+      owner,
+      repo,
+      branch,
+      accessToken: user.accessToken,
+    });
+
+    const chunks = await splitDocuments(documents);
+
+    res.json({
+      files: documents.length,
+      chunks: chunks.length,
+    });
+  } catch (err) {
+    if (err.response) {
+      return sendGithubError(err, res);
+    }
+
+    console.error(err.message);
+    res.status(500).json({ error: "Failed to load repository files" });
   }
 }
 
@@ -561,10 +653,394 @@ async function getRepoFile(req, res) {
   }
 }
 
+function getPagination(req, res, defaultPerPage = 20) {
+  const page = Number(req.query.page ?? 1);
+  const perPage = Number(req.query.per_page ?? defaultPerPage);
+
+  if (
+    !Number.isInteger(page) ||
+    page < 1 ||
+    !Number.isInteger(perPage) ||
+    perPage < 1 ||
+    perPage > 100
+  ) {
+    res.status(400).json({
+      error: "page must be a positive integer and per_page must be between 1 and 100",
+    });
+    return null;
+  }
+
+  return { page, perPage };
+}
+
+async function getRepoApiContext(req, res) {
+  const { owner, repo } = req.params;
+
+  if (!isValidRepoParam(owner) || !isValidRepoParam(repo)) {
+    res.status(400).json({ error: "Invalid repository name" });
+    return null;
+  }
+
+  const user = await User.findById(req.userId);
+  if (!user) {
+    res.status(404).json({ error: "User not found" });
+    return null;
+  }
+
+  if (!user.accessToken) {
+    res.status(401).json({ error: "GitHub account is not connected" });
+    return null;
+  }
+
+  return {
+    baseUrl: `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    headers: {
+      Authorization: `Bearer ${user.accessToken}`,
+      Accept: "application/vnd.github+json",
+    },
+  };
+}
+
+async function requestRepoEndpoint(req, res, endpoint, params) {
+  try {
+    const context = await getRepoApiContext(req, res);
+    if (!context) {
+      return null;
+    }
+
+    const response = await axios.get(`${context.baseUrl}/${endpoint}`, {
+      headers: context.headers,
+      params,
+      timeout: 15000,
+    });
+    const items = Array.isArray(response.data) ? response.data : null;
+    const linkHeader = response.headers?.link;
+    return {
+      data: response.data,
+      hasNextPage: linkHeader
+        ? /rel="next"/.test(linkHeader)
+        : items?.length === params?.per_page,
+    };
+  } catch (err) {
+    if (err.response) {
+      sendGithubError(err, res);
+    } else {
+      console.error(err.message);
+      res.status(500).json({ error: "Failed to fetch repository data" });
+    }
+    return null;
+  }
+}
+
+function paginatedResponse(items, page, perPage, mapItem, hasNextPage) {
+  const mappedItems = items.map(mapItem);
+  return {
+    items: mappedItems,
+    page,
+    perPage,
+    hasNextPage: hasNextPage ?? items.length === perPage,
+  };
+}
+
+async function getRepoCommits(req, res) {
+  const pagination = getPagination(req, res);
+  if (!pagination) {
+    return;
+  }
+
+  const result = await requestRepoEndpoint(req, res, "commits", {
+    page: pagination.page,
+    per_page: pagination.perPage,
+  });
+  if (!result) {
+    return;
+  }
+  const commits = result.data;
+
+  return res.json(
+    paginatedResponse(commits, pagination.page, pagination.perPage, (commit) => ({
+      sha: commit.sha,
+      message: commit.commit?.message || "",
+      author: {
+        name: commit.commit?.author?.name || commit.author?.login || "Unknown author",
+        username: commit.author?.login || null,
+        avatarUrl: commit.author?.avatar_url || null,
+      },
+      date: commit.commit?.author?.date || null,
+      url: commit.html_url,
+    }), result.hasNextPage)
+  );
+}
+
+async function getRepoContributors(req, res) {
+  const pagination = getPagination(req, res);
+  if (!pagination) {
+    return;
+  }
+
+  const result = await requestRepoEndpoint(req, res, "contributors", {
+    page: pagination.page,
+    per_page: pagination.perPage,
+  });
+  if (!result) {
+    return;
+  }
+  const contributors = result.data;
+
+  return res.json(
+    paginatedResponse(
+      contributors,
+      pagination.page,
+      pagination.perPage,
+      (contributor) => ({
+        username: contributor.login,
+        avatarUrl: contributor.avatar_url,
+        profileUrl: contributor.html_url,
+        contributions: contributor.contributions,
+      }),
+      result.hasNextPage
+    )
+  );
+}
+
+function mapIssue(issue) {
+  return {
+    number: issue.number,
+    title: issue.title,
+    body: issue.body || "",
+    state: issue.state,
+    author: {
+      username: issue.user?.login || "ghost",
+      avatarUrl: issue.user?.avatar_url || null,
+      profileUrl: issue.user?.html_url || null,
+    },
+    labels: (issue.labels || []).map((label) => ({
+      name: label.name,
+      color: label.color,
+      description: label.description,
+    })),
+    createdAt: issue.created_at,
+    updatedAt: issue.updated_at,
+    closedAt: issue.closed_at,
+    commentsCount: issue.comments || 0,
+    url: issue.html_url,
+  };
+}
+
+function getIssueNumber(req, res) {
+  const issueNumber = Number(req.params.issueNumber);
+  if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) {
+    res.status(400).json({ error: "Invalid issue number" });
+    return null;
+  }
+  return issueNumber;
+}
+
+async function getRepoIssues(req, res) {
+  const state = req.query.state ?? "open";
+  if (!["open", "closed", "all"].includes(state)) {
+    return res.status(400).json({ error: "state must be open, closed, or all" });
+  }
+
+  const pagination = getPagination(req, res);
+  if (!pagination) {
+    return;
+  }
+
+  const result = await requestRepoEndpoint(req, res, "issues", {
+    state,
+    page: pagination.page,
+    per_page: pagination.perPage,
+  });
+  if (!result) {
+    return;
+  }
+  const issues = result.data;
+
+  const filteredIssues = issues.filter((issue) => !issue.pull_request);
+  return res.json({
+    items: filteredIssues.map(mapIssue),
+    page: pagination.page,
+    perPage: pagination.perPage,
+    hasNextPage: result.hasNextPage,
+  });
+}
+
+async function getRepoIssueDetails(req, res) {
+  const issueNumber = getIssueNumber(req, res);
+  if (!issueNumber) {
+    return;
+  }
+
+  const pagination = getPagination(req, res, 30);
+  if (!pagination) {
+    return;
+  }
+
+  const [issueResult, commentsResult] = await Promise.all([
+    requestRepoEndpoint(req, res, `issues/${issueNumber}`),
+    requestRepoEndpoint(req, res, `issues/${issueNumber}/comments`, {
+      page: pagination.page,
+      per_page: pagination.perPage,
+    }),
+  ]);
+
+  if (!issueResult || !commentsResult) {
+    return;
+  }
+  const issue = issueResult.data;
+  const comments = commentsResult.data;
+
+  if (issue.pull_request) {
+    return res.status(404).json({ error: "This item is a pull request, not an issue" });
+  }
+
+  return res.json({
+    issue: mapIssue(issue),
+    comments: paginatedResponse(
+      comments,
+      pagination.page,
+      pagination.perPage,
+      (comment) => ({
+        id: comment.id,
+        body: comment.body || "",
+        author: {
+          username: comment.user?.login || "ghost",
+          avatarUrl: comment.user?.avatar_url || null,
+          profileUrl: comment.user?.html_url || null,
+        },
+        createdAt: comment.created_at,
+        updatedAt: comment.updated_at,
+        url: comment.html_url,
+      }),
+      commentsResult.hasNextPage
+    ),
+  });
+}
+
+function mapPullRequest(pullRequest) {
+  return {
+    number: pullRequest.number,
+    title: pullRequest.title,
+    body: pullRequest.body || "",
+    author: {
+      username: pullRequest.user?.login || "ghost",
+      avatarUrl: pullRequest.user?.avatar_url || null,
+      profileUrl: pullRequest.user?.html_url || null,
+    },
+    state: pullRequest.state,
+    headBranch: pullRequest.head?.ref || "",
+    baseBranch: pullRequest.base?.ref || "",
+    merged: pullRequest.merged === true || Boolean(pullRequest.merged_at),
+    mergedAt: pullRequest.merged_at,
+    additions: pullRequest.additions ?? null,
+    deletions: pullRequest.deletions ?? null,
+    changedFiles: pullRequest.changed_files ?? null,
+    createdAt: pullRequest.created_at,
+    updatedAt: pullRequest.updated_at,
+    closedAt: pullRequest.closed_at,
+    url: pullRequest.html_url,
+    diffUrl: pullRequest.diff_url || null,
+    patchUrl: pullRequest.patch_url || null,
+  };
+}
+
+function getPullNumber(req, res) {
+  const pullNumber = Number(req.params.pullNumber);
+  if (!Number.isSafeInteger(pullNumber) || pullNumber < 1) {
+    res.status(400).json({ error: "Invalid pull request number" });
+    return null;
+  }
+  return pullNumber;
+}
+
+async function getRepoPullRequests(req, res) {
+  const state = req.query.state ?? "open";
+  if (!["open", "closed", "all"].includes(state)) {
+    return res.status(400).json({ error: "state must be open, closed, or all" });
+  }
+
+  const pagination = getPagination(req, res);
+  if (!pagination) {
+    return;
+  }
+
+  const result = await requestRepoEndpoint(req, res, "pulls", {
+    state,
+    page: pagination.page,
+    per_page: pagination.perPage,
+  });
+  if (!result) {
+    return;
+  }
+  const pulls = result.data;
+
+  return res.json(
+    paginatedResponse(pulls, pagination.page, pagination.perPage, mapPullRequest, result.hasNextPage)
+  );
+}
+
+async function getRepoPullRequestDetails(req, res) {
+  const pullNumber = getPullNumber(req, res);
+  if (!pullNumber) {
+    return;
+  }
+
+  const result = await requestRepoEndpoint(req, res, `pulls/${pullNumber}`);
+  if (!result) {
+    return;
+  }
+
+  return res.json(mapPullRequest(result.data));
+}
+
+async function getRepoPullRequestFiles(req, res) {
+  const pullNumber = getPullNumber(req, res);
+  if (!pullNumber) {
+    return;
+  }
+
+  const pagination = getPagination(req, res, 30);
+  if (!pagination) {
+    return;
+  }
+
+  const result = await requestRepoEndpoint(req, res, `pulls/${pullNumber}/files`, {
+    page: pagination.page,
+    per_page: pagination.perPage,
+  });
+  if (!result) {
+    return;
+  }
+  const files = result.data;
+
+  return res.json(
+    paginatedResponse(files, pagination.page, pagination.perPage, (file) => ({
+      filename: file.filename,
+      status: file.status,
+      additions: file.additions,
+      deletions: file.deletions,
+      changes: file.changes,
+      patch: file.patch || null,
+      blobUrl: file.blob_url || null,
+      rawUrl: file.raw_url || null,
+      contentsUrl: file.contents_url || null,
+    }), result.hasNextPage)
+  );
+}
+
 module.exports = {
+  loadRepo,
   getUserRepos,
   getRepoDetails,
   getRepoTree,
   getRepoFile,
+  getRepoCommits,
+  getRepoContributors,
+  getRepoIssues,
+  getRepoIssueDetails,
+  getRepoPullRequests,
+  getRepoPullRequestDetails,
+  getRepoPullRequestFiles,
   buildNestedTree,
 };
