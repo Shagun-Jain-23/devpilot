@@ -3,6 +3,7 @@ const User = require("../models/User");
 const loadRepoFiles = require("../services/loadRepoFiles");
 const splitDocuments = require("../services/splitDocuments");
 const { embedDocuments } = require("../services/embeddingService");
+const storeEmbeddings = require("../services/storeEmbeddings");
 
 async function getUserRepos(req, res) {
   try {
@@ -221,14 +222,23 @@ const embedded = chunks.map((chunk, i) => ({
   metadata: chunk.metadata,
   vector: vectors[i],
 }));
-console.log("Embedded chunks:", embedded);
-console.log("Number of embedded chunks:", embedded.length);
-console.log("Vector dimensions:", embedded[0]?.vector?.length);
+
+const savedCount = await storeEmbeddings(
+  embedded,
+  user._id,
+  String(repoInfo.data.id)
+);
+
 res.json({
   files: documents.length,
   chunks: chunks.length,
   vectorLength: vectors[0]?.length,
+  savedCount,
 });
+console.log("Embedded chunks:", embedded);
+console.log("Number of embedded chunks:", embedded.length);
+console.log("Vector dimensions:", embedded[0]?.vector?.length);
+
   } catch (err) {
     if (err.response) {
       return sendGithubError(err, res);
