@@ -2,6 +2,7 @@ const axios = require("axios");
 const User = require("../models/User");
 const loadRepoFiles = require("../services/loadRepoFiles");
 const splitDocuments = require("../services/splitDocuments");
+const { embedDocuments } = require("../services/embeddingService");
 
 async function getUserRepos(req, res) {
   try {
@@ -213,10 +214,21 @@ async function loadRepo(req, res) {
 
     const chunks = await splitDocuments(documents);
 
-    res.json({
-      files: documents.length,
-      chunks: chunks.length,
-    });
+    const vectors = await embedDocuments(chunks.map((chunk) => chunk.pageContent));
+
+const embedded = chunks.map((chunk, i) => ({
+  pageContent: chunk.pageContent,
+  metadata: chunk.metadata,
+  vector: vectors[i],
+}));
+console.log("Embedded chunks:", embedded);
+console.log("Number of embedded chunks:", embedded.length);
+console.log("Vector dimensions:", embedded[0]?.vector?.length);
+res.json({
+  files: documents.length,
+  chunks: chunks.length,
+  vectorLength: vectors[0]?.length,
+});
   } catch (err) {
     if (err.response) {
       return sendGithubError(err, res);
