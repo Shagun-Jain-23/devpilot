@@ -4,6 +4,7 @@ const loadRepoFiles = require("../services/loadRepoFiles");
 const splitDocuments = require("../services/splitDocuments");
 const { embedDocuments } = require("../services/embeddingService");
 const storeEmbeddings = require("../services/storeEmbeddings");
+const CodeChunk = require("../models/CodeChunk");
 
 async function getUserRepos(req, res) {
   try {
@@ -205,17 +206,51 @@ async function loadRepo(req, res) {
       }
     );
     const branch = repoInfo.data.default_branch;
+    const repoId = String(repoInfo.data.id);
 
-    const documents = await loadRepoFiles({
-      owner,
-      repo,
-      branch,
-      accessToken: user.accessToken,
-    });
+const existingFiles = await CodeChunk.find({
+  userId: user._id,
+  repoId: repoId
+})
+.select("filePath sha")
+.lean();
+const existingFileMap = new Map();
 
-    const chunks = await splitDocuments(documents);
+for (const file of existingFiles) {
+  existingFileMap.set(file.filePath, file.sha);
+}
 
-    const vectors = await embedDocuments(chunks.map((chunk) => chunk.pageContent));
+    const { documents, currentFilePaths } = await loadRepoFiles({
+  owner,
+  repo,
+  branch,
+  accessToken: user.accessToken,
+  existingFileMap
+});
+const currentFilePathSet = new Set(currentFilePaths);
+
+const deletedFilePaths = [...existingFileMap.keys()].filter(
+  (filePath) => !currentFilePathSet.has(filePath)
+);
+const changedFilePaths = documents.map(
+  (doc) => doc.metadata.filePath
+);
+
+const filesToRemove = [
+  ...new Set([...changedFilePaths, ...deletedFilePaths]),
+];
+console.log(`Modified or new files (${changedFilePaths.length}):`);
+changedFilePaths.forEach((path) => console.log("  -", path));
+
+console.log(`Deleted files (${deletedFilePaths.length}):`);
+deletedFilePaths.forEach((path) => console.log("  -", path));
+    const chunks = documents.length
+  ? await splitDocuments(documents)
+  : [];
+
+const vectors = chunks.length
+  ? await embedDocuments(chunks.map((chunk) => chunk.pageContent))
+  : [];
 
 const embedded = chunks.map((chunk, i) => ({
   pageContent: chunk.pageContent,
@@ -226,7 +261,8 @@ const embedded = chunks.map((chunk, i) => ({
 const savedCount = await storeEmbeddings(
   embedded,
   user._id,
-  String(repoInfo.data.id)
+  String(repoInfo.data.id),
+  filesToRemove
 );
 
 res.json({
@@ -235,9 +271,7 @@ res.json({
   vectorLength: vectors[0]?.length,
   savedCount,
 });
-console.log("Embedded chunks:", embedded);
-console.log("Number of embedded chunks:", embedded.length);
-console.log("Vector dimensions:", embedded[0]?.vector?.length);
+console.log("Saved", savedCount, "chunks")
 
   } catch (err) {
     if (err.response) {

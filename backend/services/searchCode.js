@@ -17,8 +17,21 @@ async function searchCode(query, userId, repoId) {
         repoId: repoId
       }
     }
+  },
+  {
+  $project: {
+    _id: 0,
+    content: 1,
+    filePath: 1,
+    loc: 1,
+    sha: 1,
+    score: {
+      $meta: "vectorSearchScore"
+    }
   }
+}
 ]);
+// console.log(JSON.stringify(results, null, 2));
 return results;
 
 }

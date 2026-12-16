@@ -13,7 +13,13 @@ const IGNORED_FOLDERS = ["node_modules", ".git", "dist", "build"];
 
 const LOCKFILES = /(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/;
 
-async function loadRepoFiles({ owner, repo, branch, accessToken }) {
+async function loadRepoFiles({
+  owner,
+  repo,
+  branch,
+  accessToken,
+  existingFileMap
+}) {
   const headers = {
     Authorization: `Bearer ${accessToken}`,
     Accept: "application/vnd.github+json",
@@ -48,10 +54,12 @@ async function loadRepoFiles({ owner, repo, branch, accessToken }) {
     const folders = file.path.split("/");
     return !folders.some((folder) => IGNORED_FOLDERS.includes(folder));
   });
-
+const filesToFetch = finalFiles.filter((file) => {
+  return existingFileMap.get(file.path) !== file.sha;
+});
   const fileContents = [];
 
-  for (const file of finalFiles) {
+  for (const file of filesToFetch) {
     // Encode each path segment so "#", "?", and spaces don't break the URL
     const encodedPath = file.path.split("/").map(encodeURIComponent).join("/");
 
@@ -85,7 +93,10 @@ async function loadRepoFiles({ owner, repo, branch, accessToken }) {
     });
   });
 
-  return documents;
+  return {
+  documents,
+  currentFilePaths: finalFiles.map((file) => file.path)
+};
 }
 
 module.exports = loadRepoFiles;
