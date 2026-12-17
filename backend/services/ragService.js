@@ -2,25 +2,45 @@ const searchCode = require("./searchCode");
 const buildContext = require("./buildContext");
 const buildPrompt = require("./buildPrompt");
 const generateAnswer = require("./llmService");
-async function askRepository(question, userId, repoId){
-    // 1. Retrieve relevant code chunks
-  const results = await searchCode(question, userId, repoId);
-  console.log("Retrieved chunks:", results.length);
+const rewriteQuery = require("./rewriteQuery");
 
-console.log(results.map(chunk => ({
-  filePath: chunk.filePath,
-  score: chunk.score
-})));
-  // 2. Convert retrieved chunks into context
+async function askRepository(
+  question,
+  userId,
+  repoId,
+  history = [],
+  summary = ""
+) {
+  const rewrittenQuery = await rewriteQuery(
+    question,
+    history,
+    summary
+  );
+
+  console.log("Original question:", question);
+  console.log("Rewritten query:", rewrittenQuery);
+
+  const results = await searchCode(
+    rewrittenQuery,
+    userId,
+    repoId
+  );
+
   const context = buildContext(results);
-    // 3. Construct the augmented prompt
-  const prompt = buildPrompt(question, context);
-  // 4. Generate the final answer
+
+  const prompt = buildPrompt(
+    question,
+    context,
+    history,
+    summary
+  );
+
   const answer = await generateAnswer(prompt);
-    return {
+
+  return {
     answer,
     sources: [...new Set(results.map(chunk => chunk.filePath))]
   };
-
 }
+
 module.exports = askRepository;
