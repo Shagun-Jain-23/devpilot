@@ -52,6 +52,7 @@ async function getUserRepos(req, res) {
         }
 
         return {
+          id: String(repo.id),
           owner: repo.owner.login,
           name: repo.name,
           stars: repo.stargazers_count,
@@ -153,6 +154,7 @@ async function getRepoDetails(req, res) {
     }
 
     res.json({
+      id: String(repository.id),
       name: repository.name,
       full_name: repository.full_name,
       description: repository.description,

@@ -6,7 +6,7 @@ require("dotenv").config();
 
 const authRoutes = require("./routes/authRoutes");
 const userRoutes = require("./routes/userRoutes");
-
+const ragRoutes = require("./routes/ragRoutes");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -32,6 +32,7 @@ app.get("/", (req, res) => {
 app.use("/auth", authRoutes);
 
 app.use("/api", userRoutes);
+app.use("/api/rag", ragRoutes);
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
 });

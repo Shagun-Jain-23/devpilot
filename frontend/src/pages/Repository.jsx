@@ -8,6 +8,7 @@ import "./Dashboard.css";
 function Repository() {
   const { owner, repo } = useParams();
   const [repository, setRepository] = useState(null);
+  const [repoId, setRepoId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [tree, setTree] = useState([]);
@@ -33,7 +34,29 @@ function Repository() {
         if (!response.ok) throw new Error(data.error || "Failed to load repository");
         return data;
       })
-      .then(setRepository)
+      .then(async (data) => {
+        setRepository(data);
+
+        const responseRepoId = data.id ?? data.repoId ?? data.githubRepositoryId ?? data.githubId;
+        if (responseRepoId !== undefined && responseRepoId !== null && /^[1-9]\d*$/.test(String(responseRepoId))) {
+          setRepoId(String(responseRepoId));
+          return;
+        }
+
+        try {
+          const githubResponse = await fetch(
+            `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+          );
+          const githubRepository = await githubResponse.json().catch(() => ({}));
+          if (githubResponse.ok && /^[1-9]\d*$/.test(String(githubRepository.id))) {
+            setRepoId(String(githubRepository.id));
+            return;
+          }
+        } catch {
+          // The chat will report that the repository ID is unavailable.
+        }
+        setRepoId(null);
+      })
       .catch((err) => {
         if (!controller.signal.aborted) setError(err.message || "Failed to load repository");
       })
@@ -116,6 +139,7 @@ function Repository() {
             owner={owner}
             repo={repo}
             repository={repository}
+            repoId={repoId}
             tree={tree}
             treeLoading={treeLoading}
             treeError={treeError}

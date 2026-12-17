@@ -10,7 +10,7 @@ async function testRag() {
     await mongoose.connect(process.env.MONGO_URI);
     console.log("MongoDB connected");
 
-    const question = "What is the capital of France?";
+    const question = "How does incremental indexing work?";
 
     const userId = "6a9bbc538d8eeca4acf70f73";
     const repoId = "1481745734";

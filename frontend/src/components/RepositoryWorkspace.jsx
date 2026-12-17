@@ -8,6 +8,7 @@ import IssueDetails from "./IssueDetails";
 import PullRequestList from "./PullRequestList";
 import PullRequestDetails from "./PullRequestDetails";
 import PullRequestFiles from "./PullRequestFiles";
+import RepositoryChat from "./RepositoryChat";
 
 const tabs = [
   ["overview", "Overview"],
@@ -16,6 +17,7 @@ const tabs = [
   ["contributors", "Contributors"],
   ["issues", "Issues"],
   ["pulls", "Pull Requests"],
+  ["chat", "Chat"],
 ];
 
 function apiUrl(owner, repo, suffix = "") {
@@ -35,7 +37,7 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-function RepositoryWorkspace({ owner, repo, repository, tree, treeLoading, treeError, treeTruncated, treeWarning }) {
+function RepositoryWorkspace({ owner, repo, repository, repoId, tree, treeLoading, treeError, treeTruncated, treeWarning }) {
   const [activeTab, setActiveTab] = useState("overview");
   const [page, setPage] = useState(1);
   const [activity, setActivity] = useState({ items: [], hasNextPage: false });
@@ -324,6 +326,8 @@ function RepositoryWorkspace({ owner, repo, repository, tree, treeLoading, treeE
           </div>
         </section>
       )}
+
+      {activeTab === "chat" && <RepositoryChat repository={repository} repoId={repoId} />}
     </>
   );
 }
