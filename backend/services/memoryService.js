@@ -1,10 +1,12 @@
 const Message = require("../models/Message");
 const summarizeHistory = require("./summarizeHistory");
 const { getRecentMessages } = require("./conversationService");
+const estimateTokens = require("../utils/estimateTokens");
 
 const WINDOW_SIZE = 6;
 const SUMMARY_BATCH_SIZE = 4;
 const MAX_BATCH_SIZE = 12;
+const MAX_HISTORY_TOKENS = 3000;
 
 async function getConversationMemory(conversation) {
   const conversationId = conversation._id;
@@ -56,7 +58,41 @@ async function getConversationMemory(conversation) {
 console.log("Summarized messages:", summarizedCount);
 console.log("Recent history count:", history.length);
 console.log("Conversation summary:", conversation.summary);
+let historyTokens = history.reduce(
+  (total, message) => total + estimateTokens(message.content),
+  0
+);
 
+const extraMessages = [];
+
+while (
+  historyTokens > MAX_HISTORY_TOKENS &&
+  history.length > 2
+) {
+  const removed = history.splice(0, 2);
+
+  extraMessages.push(...removed);
+
+  for (const message of removed) {
+    historyTokens -= estimateTokens(message.content);
+  }
+}
+if (extraMessages.length > 0) {
+  const updatedSummary = await summarizeHistory(
+    conversation.summary,
+    extraMessages
+  );
+
+  conversation.summary = updatedSummary;
+
+  conversation.summarizedMessageCount += extraMessages.length;
+
+  await conversation.save();
+}
+console.log("History tokens:", historyTokens);
+console.log("Extra messages summarized:", extraMessages.length);
+console.log("Total summarized:", conversation.summarizedMessageCount);
+console.log("Remaining history:", history.length);
   return {
     summary: conversation.summary,
     history

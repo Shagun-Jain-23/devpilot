@@ -6,7 +6,9 @@ const {
   createConversation,
   getConversation,
 
-  saveMessage
+  saveMessage,
+  getConversations,
+  getConversationMessages
 } = require("../services/conversationService");
 
 async function askQuestion(req, res) {
@@ -94,4 +96,75 @@ const result = await askRepository(
   }
 }
 
-module.exports = { askQuestion };
+
+
+async function listConversations(req, res) {
+  try {
+    const { repoId } = req.params;
+    const userId = req.userId;
+
+    if (!/^\d+$/.test(repoId)) {
+      return res.status(400).json({
+        error: "Invalid repository ID"
+      });
+    }
+
+    const conversations = await getConversations(
+      userId,
+      repoId
+    );
+
+    return res.status(200).json(conversations);
+
+  } catch (error) {
+    console.error("Conversation error:", error);
+
+    return res.status(500).json({
+      error: "Failed to fetch conversations"
+    });
+  }
+}
+
+async function listMessages(req, res) {
+  try {
+    const { repoId, conversationId } = req.params;
+    const userId = req.userId;
+
+    if (
+      !/^\d+$/.test(repoId) ||
+      !mongoose.isObjectIdOrHexString(conversationId)
+    ) {
+      return res.status(400).json({
+        error: "Invalid repository or conversation ID"
+      });
+    }
+
+    const conversation = await getConversation(
+      conversationId,
+      userId,
+      repoId
+    );
+
+    if (!conversation) {
+      return res.status(404).json({
+        error: "Conversation not found"
+      });
+    }
+
+    const messages = await getConversationMessages(
+      conversation._id
+    );
+
+    return res.status(200).json(messages);
+
+  } catch (error) {
+    console.error("Messages error:", error);
+
+    return res.status(500).json({
+      error: "Failed to fetch messages"
+    });
+  }
+}
+
+
+module.exports = { askQuestion, listConversations, listMessages };

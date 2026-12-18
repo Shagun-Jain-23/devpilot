@@ -1,28 +1,43 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import "./RepositoryChat.css";
 
-function createConversation() {
+const API_ROOT = "http://localhost:5000";
+
+function draftConversation(repoKey) {
   return {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    key: "draft",
+    serverId: null,
     title: "New conversation",
     messages: [],
+    messagesLoaded: true,
+    repoKey,
   };
 }
 
 function RepositoryChat({ repository, repoId }) {
-  const [conversations, setConversations] = useState(() => [createConversation()]);
-  const [activeId, setActiveId] = useState(() => conversations[0]?.id);
+  const repoKey = String(repoId ?? "");
+  const [conversations, setConversations] = useState(() => [draftConversation(repoKey)]);
+  const [activeKey, setActiveKey] = useState("draft");
   const [question, setQuestion] = useState("");
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState("");
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [submittingKeys, setSubmittingKeys] = useState({});
   const messagesContainer = useRef(null);
   const nearBottomRef = useRef(true);
-  const previousActiveIdRef = useRef(activeId);
+  const previousActiveKeyRef = useRef(activeKey);
   const [showScrollToLatest, setShowScrollToLatest] = useState(false);
+  const listRequest = useRef(null);
+  const messageRequests = useRef({});
+  const askRequests = useRef({});
+  const submittingRef = useRef(new Set());
 
-  const activeConversation = conversations.find((conversation) => conversation.id === activeId) || conversations[0];
+  const activeConversation = conversations.find((conversation) => conversation.key === activeKey)
+    || conversations[0]
+    || draftConversation(repoKey);
 
   function scrollToLatest() {
     const container = messagesContainer.current;
@@ -33,13 +48,13 @@ function RepositoryChat({ repository, repoId }) {
   }
 
   useEffect(() => {
-    const activeConversationChanged = previousActiveIdRef.current !== activeId;
-    previousActiveIdRef.current = activeId;
+    const activeConversationChanged = previousActiveKeyRef.current !== activeKey;
+    previousActiveKeyRef.current = activeKey;
     const frame = requestAnimationFrame(() => {
       if (activeConversationChanged || nearBottomRef.current) scrollToLatest();
     });
     return () => cancelAnimationFrame(frame);
-  }, [activeConversation?.messages, loading, activeId]);
+  }, [activeConversation?.messages, activeKey]);
 
   function handleMessagesScroll() {
     const container = messagesContainer.current;
@@ -49,20 +64,143 @@ function RepositoryChat({ repository, repoId }) {
     setShowScrollToLatest(!atBottom);
   }
 
-  function updateActiveConversation(updater) {
-    setConversations((current) =>
-      current.map((conversation) =>
-        conversation.id === activeConversation.id
-          ? updater(conversation)
-          : conversation
-      )
-    );
+  function updateConversation(key, updater) {
+    setConversations((current) => current.map((conversation) =>
+      conversation.key === key ? updater(conversation) : conversation
+    ));
   }
 
+  async function readJson(url, options = {}) {
+    const response = await fetch(url, { credentials: "include", ...options });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Request failed.");
+    return data;
+  }
+
+  const loadConversationList = useCallback(async (targetRepoId, selectInitial = false) => {
+    listRequest.current?.abort();
+    const controller = new AbortController();
+    listRequest.current = controller;
+    setListLoading(true);
+    setListError("");
+
+    try {
+      const data = await readJson(
+        `${API_ROOT}/api/rag/conversations/${encodeURIComponent(targetRepoId)}`,
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted || String(targetRepoId) !== repoKey) return;
+      const summaries = (Array.isArray(data) ? data : []).sort((left, right) => {
+        const leftTime = new Date(left.updatedAt || left.createdAt || 0).getTime();
+        const rightTime = new Date(right.updatedAt || right.createdAt || 0).getTime();
+        return rightTime - leftTime;
+      });
+      setConversations((current) => {
+        const draft = current.find((conversation) => conversation.key === "draft")
+          || draftConversation(targetRepoId);
+        const existing = new Map(current.filter((conversation) => conversation.key !== "draft")
+          .map((conversation) => [conversation.key, conversation]));
+
+        const nextServers = summaries.map((summary) => {
+          const key = String(summary._id);
+          const previous = existing.get(key);
+          return {
+            key,
+            serverId: key,
+            title: summary.title || "Conversation",
+            messages: previous?.messages || [],
+            messagesLoaded: previous?.messagesLoaded || false,
+            repoKey: String(targetRepoId),
+            updatedAt: summary.updatedAt,
+          };
+        });
+
+        if (selectInitial) {
+          const savedKey = sessionStorage.getItem(`devpilot-chat-active:${targetRepoId}`);
+          const savedExists = savedKey === "draft"
+            ? true
+            : nextServers.some((conversation) => conversation.key === savedKey);
+          setActiveKey(savedExists ? savedKey : (nextServers[0]?.key || "draft"));
+        }
+        return [draft, ...nextServers];
+      });
+    } catch (err) {
+      if (!controller.signal.aborted) setListError(err.message || "Failed to load conversations.");
+    } finally {
+      if (!controller.signal.aborted) setListLoading(false);
+    }
+  }, [repoKey]);
+
+  useEffect(() => {
+    Object.values(messageRequests.current).forEach((controller) => controller.abort());
+    Object.values(askRequests.current).forEach((controller) => controller.abort());
+    messageRequests.current = {};
+    askRequests.current = {};
+    submittingRef.current.clear();
+    setSubmittingKeys({});
+    setQuestion("");
+    setError("");
+    setConversations([draftConversation(repoKey)]);
+    setActiveKey("draft");
+
+    if (repoId === null || repoId === undefined || !/^[1-9]\d*$/.test(String(repoId))) {
+      setListError("This repository's GitHub ID is unavailable.");
+      return undefined;
+    }
+    loadConversationList(repoId, true);
+    return () => {
+      listRequest.current?.abort();
+      Object.values(messageRequests.current).forEach((controller) => controller.abort());
+      Object.values(askRequests.current).forEach((controller) => controller.abort());
+    };
+  }, [repoId, repoKey, loadConversationList]);
+
+  useEffect(() => {
+    if (!repoKey) return;
+    sessionStorage.setItem(`devpilot-chat-active:${repoKey}`, activeKey);
+
+    const conversation = conversations.find((item) => item.key === activeKey);
+    if (!conversation?.serverId || conversation.messagesLoaded) {
+      setMessagesLoading(false);
+      return undefined;
+    }
+
+    messageRequests.current[activeKey]?.abort();
+    const controller = new AbortController();
+    messageRequests.current[activeKey] = controller;
+    setMessagesLoading(true);
+    setError("");
+    readJson(
+      `${API_ROOT}/api/rag/conversations/${encodeURIComponent(repoKey)}/${encodeURIComponent(conversation.serverId)}/messages`,
+      { signal: controller.signal }
+    )
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        updateConversation(activeKey, (current) => ({
+          ...current,
+          messages: (Array.isArray(data) ? data : []).map((message) => ({
+            role: message.role,
+            content: message.content,
+            sources: Array.isArray(message.sources) ? message.sources : [],
+          })),
+          messagesLoaded: true,
+        }));
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setError(err.message || "Failed to load conversation messages.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setMessagesLoading(false);
+      });
+    return () => controller.abort();
+  }, [activeKey, repoKey, conversations]);
+
   function startConversation() {
-    const conversation = createConversation();
-    setConversations((current) => [conversation, ...current]);
-    setActiveId(conversation.id);
+    setConversations((current) => [
+      draftConversation(repoKey),
+      ...current.filter((conversation) => conversation.key !== "draft"),
+    ]);
+    setActiveKey("draft");
     setQuestion("");
     setError("");
   }
@@ -70,16 +208,20 @@ function RepositoryChat({ repository, repoId }) {
   async function submitQuestion(event) {
     event?.preventDefault();
     const text = question.trim();
-    if (!text || loading) return;
+    if (!text || submittingRef.current.has(activeKey)) return;
     if (repoId === null || repoId === undefined || !/^[1-9]\d*$/.test(String(repoId))) {
       setError("This repository's GitHub ID is unavailable.");
       return;
     }
 
+    const requestKey = activeKey;
+    const requestRepoKey = repoKey;
+    const conversationId = activeConversation.serverId;
+    submittingRef.current.add(requestKey);
+    setSubmittingKeys((current) => ({ ...current, [requestKey]: true }));
     setError("");
     setQuestion("");
-    setLoading(true);
-    updateActiveConversation((conversation) => ({
+    updateConversation(requestKey, (conversation) => ({
       ...conversation,
       title: conversation.messages.length === 0
         ? text.slice(0, 34) + (text.length > 34 ? "..." : "")
@@ -87,31 +229,54 @@ function RepositoryChat({ repository, repoId }) {
       messages: [...conversation.messages, { role: "user", content: text }],
     }));
 
+    const controller = new AbortController();
+    askRequests.current[requestKey] = controller;
     try {
-      const response = await fetch("http://localhost:5000/api/rag/ask", {
+      const body = { question: text, repoId: String(repoId) };
+      if (conversationId) body.conversationId = conversationId;
+      const data = await readJson(`${API_ROOT}/api/rag/ask`, {
         method: "POST",
-        credentials: "include",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: text, repoId: String(repoId) }),
+        body: JSON.stringify(body),
       });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || "Unable to answer the question.");
+      if (controller.signal.aborted || String(repoId) !== requestRepoKey) return;
 
-      updateActiveConversation((conversation) => ({
-        ...conversation,
-        messages: [
-          ...conversation.messages,
-          {
-            role: "assistant",
-            content: data.answer || "No answer was returned.",
-            sources: Array.isArray(data.sources) ? data.sources : [],
-          },
-        ],
-      }));
+      const returnedConversationId = data.conversationId ? String(data.conversationId) : conversationId;
+      if (!returnedConversationId) {
+        throw new Error("The server did not return a conversation ID.");
+      }
+
+      setConversations((current) => {
+        const currentConversation = current.find((conversation) => conversation.key === requestKey);
+        if (!currentConversation) return current;
+        const assistantMessage = {
+          role: "assistant",
+          content: data.answer || "No answer was returned.",
+          sources: Array.isArray(data.sources) ? data.sources : [],
+        };
+        const nextConversation = {
+          ...currentConversation,
+          key: returnedConversationId,
+          serverId: returnedConversationId,
+          messages: [...currentConversation.messages, assistantMessage],
+          messagesLoaded: true,
+          repoKey: requestRepoKey,
+        };
+        return [
+          nextConversation,
+          ...current
+            .filter((conversation) => conversation.key !== requestKey && conversation.key !== returnedConversationId)
+            .filter((conversation) => conversation.key !== "draft" || requestKey !== "draft"),
+        ];
+      });
+      setActiveKey(returnedConversationId);
+      await loadConversationList(requestRepoKey, false);
     } catch (err) {
+      if (controller.signal.aborted) return;
       const message = err.message || "Unable to answer the question.";
       setError(message);
-      updateActiveConversation((conversation) => ({
+      updateConversation(requestKey, (conversation) => ({
         ...conversation,
         messages: [
           ...conversation.messages,
@@ -119,7 +284,13 @@ function RepositoryChat({ repository, repoId }) {
         ],
       }));
     } finally {
-      setLoading(false);
+      if (askRequests.current[requestKey] === controller) delete askRequests.current[requestKey];
+      submittingRef.current.delete(requestKey);
+      setSubmittingKeys((current) => {
+        const next = { ...current };
+        delete next[requestKey];
+        return next;
+      });
     }
   }
 
@@ -130,6 +301,9 @@ function RepositoryChat({ repository, repoId }) {
     }
   }
 
+  const submitting = Boolean(submittingKeys[activeKey]);
+  const repoValid = repoId !== null && repoId !== undefined && /^[1-9]\d*$/.test(String(repoId));
+
   return (
     <section className="repository-chat" role="tabpanel" aria-label="Repository chat">
       <aside className="chat-conversations" aria-label="Conversations">
@@ -137,14 +311,17 @@ function RepositoryChat({ repository, repoId }) {
           <h2>Conversations</h2>
           <button type="button" onClick={startConversation}>New</button>
         </div>
+        {listLoading && <div className="chat-list-status">Loading conversations...</div>}
+        {listError && <div className="chat-list-status chat-request-error">{listError}</div>}
         <div className="chat-conversation-list">
           {conversations.map((conversation) => (
             <button
               type="button"
-              key={conversation.id}
-              className={conversation.id === activeId ? "active" : ""}
+              key={conversation.key}
+              className={conversation.key === activeKey ? "active" : ""}
               onClick={() => {
-                setActiveId(conversation.id);
+                askRequests.current[activeKey]?.abort();
+                setActiveKey(conversation.key);
                 setError("");
               }}
             >
@@ -168,10 +345,13 @@ function RepositoryChat({ repository, repoId }) {
           aria-live="polite"
           onScroll={handleMessagesScroll}
         >
-          {activeConversation.messages.length === 0 && (
+          {messagesLoading && <div className="chat-list-status">Loading messages...</div>}
+          {!messagesLoading && activeConversation.messages.length === 0 && (
             <div className="chat-empty">
-              <strong>Explore this repository</strong>
-              <p>Ask about architecture, authentication, setup, or specific files.</p>
+              <strong>{activeConversation.key === "draft" ? "Explore this repository" : "Empty conversation"}</strong>
+              <p>{activeConversation.key === "draft"
+                ? "Ask about architecture, authentication, setup, or specific files."
+                : "This conversation has no messages yet."}</p>
             </div>
           )}
           {activeConversation.messages.map((message, index) => (
@@ -199,7 +379,7 @@ function RepositoryChat({ repository, repoId }) {
               )}
             </article>
           ))}
-          {loading && (
+          {submitting && (
             <div className="chat-loading">
               <span />
               <span />
@@ -224,7 +404,7 @@ function RepositoryChat({ repository, repoId }) {
             rows={1}
             aria-label="Message"
           />
-          <button type="submit" disabled={!question.trim() || loading || repoId === null || repoId === undefined || !/^[1-9]\d*$/.test(String(repoId))}>
+          <button type="submit" disabled={!question.trim() || submitting || !repoValid}>
             Send
           </button>
         </form>

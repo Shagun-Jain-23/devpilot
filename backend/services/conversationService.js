@@ -34,9 +34,27 @@ async function saveMessage(conversationId, role, content, sources = []) {
   });
 }
 
+async function getConversations(userId, repoId) {
+  return await Conversation.find({
+    userId,
+    repoId
+  })
+    .select("_id title createdAt updatedAt")
+    .sort({ updatedAt: -1 })
+    .lean();
+}
+
+async function getConversationMessages(conversationId) {
+  return await Message.find({ conversationId })
+    .sort({ createdAt: 1, _id: 1 })
+    .lean();
+}
+
 module.exports = {
   createConversation,
   getConversation,
   getRecentMessages,
-  saveMessage
+  saveMessage,
+  getConversations,
+  getConversationMessages
 };
